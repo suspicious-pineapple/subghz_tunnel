@@ -3,14 +3,29 @@ import net from "net";
 import pkg from '@xterm/headless';
 const { Terminal } = pkg;
 
+let sendQueue = [];
+let listener = net.createServer((socket)=>{
 
-net.createServer((socket)=>{
+    socket.on("data", async data=>{
+        console.log(data.toString());
+        let chunks = chunkify(data.toString());
+        console.log(chunks);
+        for(let i = 0; i < chunks.length;i++){
+            let chunk = Buffer.from(chunks[i]).toString("base64");
+            //let chunk = chunks[i];
+            console.log("awaiting sendpayload:",chunk);
+            queuePayload(chunk);
+        }
+    });
 
+});
+listener.listen(8989);
 
-
-})
-
-
+async function sleepAsync(time){
+    return new Promise((resolve,reject)=>{
+        setTimeout(()=>resolve(),time);
+    })
+}
 
 const terminal = new Terminal({scrollOnUserInput:true, cols:256});
 terminal.options.allowProposedApi=true;
@@ -31,7 +46,7 @@ serial.on('data', (chunk)=>receive(chunk));
 
 
 
-let max_len = 64; //todo- find out what the actual limit is?
+let max_len = 32; //todo- find out what the actual limit is?
 
 function chunkify(textData){
     let letters = textData.split("");
@@ -41,6 +56,7 @@ function chunkify(textData){
         currentChunk.push(letters.shift());
         if(currentChunk.length >= max_len){
             chunks.push(currentChunk.join(""));
+            currentChunk=[];
         }
     }
     if(currentChunk.length>0){
@@ -51,13 +67,39 @@ function chunkify(textData){
 
 
 
+function queuePayload(payload){
+    sendQueue.push(payload);
+}
 async function sendPayload(payload){
 
-    let wrapped = "<pkg>" + payload + "</pkg>";
+    let wrapped = "<pkg>" + payload + "</pkg>\r\n";
+    
+    await sleepAsync(200);
     serial.write(wrapped);
     await serial.flush();
+    await sleepAsync(400);
 
 }
+
+let sendRunning = false;
+async function sendLoop(){
+    if(!sendRunning){
+
+        sendRunning = true;
+        if(sendQueue.length>0){
+            await sendPayload(sendQueue.shift());
+        }
+        if(sendQueue.length==0){
+                serial.write("\r\n");
+                await serial.flush();
+                await sleepAsync(200);
+        }
+
+        sendRunning=false;
+    }
+}
+setInterval(()=>sendQueue,200);
+
 
 let receiveBuffer = "";
 async function receive(chunk){
@@ -65,10 +107,11 @@ async function receive(chunk){
 
     receiveBuffer = receiveBuffer+chunk;
 
-    let testChunk = getConsole();
+    let testChunk = getConsole()[0];
 
     if(testChunk.includes("<pkg>") && testChunk.includes("</pkg>")){
-        let extracted = testChunk.slice(testChunk.indexOf("<pkg>"), testChunk.indexOf("</pkg>"));
+        
+        let extracted = testChunk.slice(testChunk.indexOf("<pkg>")+5, testChunk.indexOf("</pkg>"));
         //receiveBuffer = receiveBuffer.slice(receiveBuffer.indexOf("</pkg>"));
         console.log("extracted: ",extracted);
     }
@@ -81,7 +124,7 @@ function getConsole(){
         }
         let output = rowStrings.join("\n");
         console.log(output);
-        return output.trim();
+        return rowStrings;
 }
 
 function getChecksum(string){
